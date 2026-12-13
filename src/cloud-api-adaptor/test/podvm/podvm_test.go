@@ -13,8 +13,6 @@ import (
 	"encoding/json"
 	"net"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -34,57 +32,39 @@ const (
 	testContainerImage      = "quay.io/prometheus/busybox:latest"
 )
 
-func TestDebugPodVM(t *testing.T) {
-	image := os.Getenv("TEST_PODVM_IMAGE")
-	if image == "" {
-		t.Skip("TEST_PODVM_IMAGE is not set")
-	}
+type backend interface {
+	startGuest(*testing.T, cloudinit.CloudConfigGenerator, ssh.Signer) guest
+	testSpecifics(*testing.T, guest)
+}
 
-	image, err := filepath.Abs(image)
-	require.NoError(t, err)
-	require.FileExists(t, image)
-	requireDevice(t, "/dev/kvm")
-	requireDevice(t, "/dev/vhost-vsock")
+func testDebugPodVM(t *testing.T, backend backend) {
+	t.Helper()
 
-	qemuBinary := os.Getenv("TEST_PODVM_QEMU_BINARY")
-	if qemuBinary == "" {
-		qemuBinary = "qemu-system-x86_64"
-	}
-	qemuBinary, err = exec.LookPath(qemuBinary)
-	require.NoError(t, err, "find QEMU")
-	_, err = exec.LookPath("qemu-img")
-	require.NoError(t, err, "find qemu-img")
-
-	ovmfCode, ovmfVars, err := findOVMF()
-	require.NoError(t, err)
-	cid, err := guestCID()
-	require.NoError(t, err)
-	signer := newSSHSigner(t)
 	forwarderConfig, forwarderClientTLS := newForwarderFixture(t)
 	forwarderJSON, err := json.Marshal(forwarderConfig)
 	require.NoError(t, err)
 
-	vm, err := startQEMU(qemuConfig{
-		image:      image,
-		qemuBinary: qemuBinary,
-		ovmfCode:   ovmfCode,
-		ovmfVars:   ovmfVars,
-		guestCID:   cid,
-		userData: &cloudinit.CloudConfig{
-			WriteFiles: []cloudinit.WriteFile{
-				{
-					Path:    forwarder.DefaultConfigPath,
-					Content: string(forwarderJSON),
-				},
-				{
-					Path:    "/run/ssh/authorized_keys",
-					Content: string(ssh.MarshalAuthorizedKey(signer.PublicKey())),
-				},
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	signer, err := ssh.NewSignerFromKey(key)
+	require.NoError(t, err)
+
+	t.Log("Starting PodVM")
+	vm := backend.startGuest(t, &cloudinit.CloudConfig{
+		WriteFiles: []cloudinit.WriteFile{
+			{
+				Path:    forwarder.DefaultConfigPath,
+				Content: string(forwarderJSON),
+			},
+			{
+				Path:    "/run/ssh/authorized_keys",
+				Content: string(ssh.MarshalAuthorizedKey(signer.PublicKey())),
 			},
 		},
+	}, signer)
+	t.Cleanup(func() {
+		require.NoError(t, vm.close(), "clean up PodVM")
 	})
-	require.NoError(t, err)
-	t.Cleanup(vm.close)
 
 	bootTimeout := 2 * time.Minute
 	if value := os.Getenv("TEST_PODVM_BOOT_TIMEOUT"); value != "" {
@@ -94,33 +74,19 @@ func TestDebugPodVM(t *testing.T) {
 
 	bootCtx, cancelBoot := context.WithTimeout(context.Background(), bootTimeout)
 	defer cancelBoot()
-	client, err := vm.waitForSSH(bootCtx, signer)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		_ = client.Close()
-	})
+	t.Logf("Waiting for PodVM command transport (timeout %s)", bootTimeout)
+	require.NoError(t, vm.waitReady(bootCtx))
+	t.Log("PodVM command transport is ready")
 
-	t.Run("ExecuteCommandOverVSock", func(t *testing.T) {
+	backend.testSpecifics(t, vm)
+
+	t.Run("ExecuteCommand", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
-		output, err := vm.runSSHCommand(ctx, signer, "printf podvm-ready")
+		output, err := vm.runCommand(ctx, "printf podvm-ready")
 		require.NoError(t, err)
 		require.Equal(t, "podvm-ready", string(output))
-	})
-
-	t.Run("ConfigDriveMounted", func(t *testing.T) {
-		var output []byte
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-
-		err := retryUntil(ctx, "mounted config drive", func(ctx context.Context) error {
-			output, err = vm.runSSHCommand(ctx, signer,
-				"findmnt --evaluate --mountpoint /media/cidata --source LABEL=cidata --types iso9660 --noheadings --output TARGET")
-			return err
-		})
-		require.NoError(t, err, "findmnt output: %s", output)
-		require.Equal(t, "/media/cidata\n", string(output))
 	})
 
 	t.Run("ProvisionUserData", func(t *testing.T) {
@@ -129,7 +95,8 @@ func TestDebugPodVM(t *testing.T) {
 		defer cancel()
 
 		err := retryUntil(ctx, "provisioned user data", func(ctx context.Context) error {
-			output, err = vm.runSSHCommand(ctx, signer, "cat "+forwarder.DefaultConfigPath)
+			var err error
+			output, err = vm.runCommand(ctx, "cat "+forwarder.DefaultConfigPath)
 			return err
 		})
 		require.NoError(t, err)
@@ -141,7 +108,6 @@ func TestDebugPodVM(t *testing.T) {
 			name string
 			unit string
 		}{
-			{name: "ConfigDrive", unit: "config-drive.service"},
 			{name: "ProcessUserData", unit: "process-user-data.service"},
 			{name: "AttestationAgent", unit: "attestation-agent.service"},
 			{name: "ConfidentialDataHub", unit: "confidential-data-hub.service"},
@@ -157,7 +123,7 @@ func TestDebugPodVM(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
 
-				require.NoError(t, waitForSystemdService(ctx, vm, signer, service.unit))
+				require.NoError(t, waitForSystemdService(ctx, vm, service.unit))
 			})
 		}
 
@@ -165,7 +131,7 @@ func TestDebugPodVM(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), bootTimeout)
 			defer cancel()
 
-			output, err := vm.runSSHCommand(ctx, signer, "systemctl is-system-running --wait")
+			output, err := vm.runCommand(ctx, "systemctl is-system-running --wait")
 			require.NoError(t, err, "system degraded: %s", output)
 		})
 	})
@@ -173,20 +139,20 @@ func TestDebugPodVM(t *testing.T) {
 	t.Run("ForwarderMutualTLS", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		require.NoError(t, waitForForwarderTLS(ctx, vm.forwarderAddr, forwarderClientTLS))
+		require.NoError(t, waitForForwarderTLS(ctx, vm.forwarderAddress(), forwarderClientTLS))
 	})
 
 	t.Run("KataAgentHealth", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		require.NoError(t, waitForKataAgent(ctx, vm.forwarderAddr, forwarderClientTLS))
+		require.NoError(t, waitForKataAgent(ctx, vm.forwarderAddress(), forwarderClientTLS))
 	})
 
 	t.Run("SandboxLifecycle", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
-		conn, err := dialForwarderTLS(ctx, vm.forwarderAddr, forwarderClientTLS)
+		conn, err := dialForwarderTLS(ctx, vm.forwarderAddress(), forwarderClientTLS)
 		require.NoError(t, err)
 		ttrpcClient := ttrpc.NewClient(conn)
 		defer ttrpcClient.Close()
@@ -222,7 +188,6 @@ func TestDebugPodVM(t *testing.T) {
 					t,
 					agentClient,
 					vm,
-					signer,
 					image,
 					"podvm-test-message",
 					"printf podvm-container-ready > /tmp/result",
@@ -236,7 +201,6 @@ func TestDebugPodVM(t *testing.T) {
 					t,
 					agentClient,
 					vm,
-					signer,
 					image,
 					"podvm-test-evidence",
 					"wget -qO /tmp/evidence 'http://127.0.0.1:8006/aa/evidence?runtime_data=podvm-test'",
@@ -251,8 +215,7 @@ func TestDebugPodVM(t *testing.T) {
 func runGuestContainer(
 	t *testing.T,
 	agentClient agent.AgentServiceService,
-	vm *qemuVM,
-	signer ssh.Signer,
+	vm guest,
 	image string,
 	containerID string,
 	command string,
@@ -357,31 +320,9 @@ func runGuestContainer(
 
 	outputCtx, outputCancel := context.WithTimeout(ctx, 10*time.Second)
 	defer outputCancel()
-	output, err := vm.runSSHCommand(outputCtx, signer, "cat "+rootfs+outputPath)
+	output, err := vm.runCommand(outputCtx, "cat "+rootfs+outputPath)
 	require.NoError(t, err)
 	return output
-}
-
-func newSSHSigner(t *testing.T) ssh.Signer {
-	t.Helper()
-
-	_, privateKey, err := ed25519.GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	signer, err := ssh.NewSignerFromKey(privateKey)
-	require.NoError(t, err)
-	return signer
-}
-
-func requireDevice(t *testing.T, path string) {
-	t.Helper()
-
-	info, err := os.Stat(path)
-	require.NoError(t, err)
-	require.NotZero(t, info.Mode()&os.ModeDevice, "%s is not a device", path)
-
-	file, err := os.OpenFile(path, os.O_RDWR, 0)
-	require.NoError(t, err, "%s is not accessible", path)
-	require.NoError(t, file.Close())
 }
 
 func newForwarderFixture(t *testing.T) (*forwarder.Config, *tls.Config) {

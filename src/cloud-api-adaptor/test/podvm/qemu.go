@@ -37,6 +37,7 @@ type qemuConfig struct {
 	ovmfCode   string
 	ovmfVars   string
 	guestCID   uint32
+	signer     ssh.Signer
 	userData   cloudinit.CloudConfigGenerator
 }
 
@@ -49,8 +50,11 @@ type qemuVM struct {
 	serialLog     string
 	workDir       string
 	hostKey       ssh.PublicKey
+	signer        ssh.Signer
 	forwarderAddr string
 }
+
+var _ guest = (*qemuVM)(nil)
 
 type imageInfo struct {
 	Format string `json:"format"`
@@ -139,6 +143,7 @@ func startQEMU(config qemuConfig) (_ *qemuVM, err error) {
 		qemuLog:       qemuLog,
 		serialLog:     serialLog,
 		workDir:       workDir,
+		signer:        config.signer,
 		forwarderAddr: forwarderAddr,
 	}
 	go func() {
@@ -149,7 +154,7 @@ func startQEMU(config qemuConfig) (_ *qemuVM, err error) {
 	return vm, nil
 }
 
-func (vm *qemuVM) close() {
+func (vm *qemuVM) close() error {
 	if vm.cmd.Process != nil {
 		_ = vm.cmd.Process.Signal(syscall.SIGTERM)
 		select {
@@ -159,32 +164,36 @@ func (vm *qemuVM) close() {
 			<-vm.done
 		}
 	}
-	_ = os.RemoveAll(vm.workDir)
+	return os.RemoveAll(vm.workDir)
 }
 
-func (vm *qemuVM) waitForSSH(ctx context.Context, signer ssh.Signer) (*ssh.Client, error) {
+func (vm *qemuVM) forwarderAddress() string {
+	return vm.forwarderAddr
+}
+
+func (vm *qemuVM) waitReady(ctx context.Context) error {
 	ticker := time.NewTicker(1000 * time.Millisecond)
 	defer ticker.Stop()
 
 	var lastErr error
 	for {
-		client, err := vm.sshClient(signer)
+		client, err := vm.sshClient()
 		if err == nil {
-			return client, nil
+			return client.Close()
 		}
 		lastErr = err
 
 		select {
 		case <-vm.done:
-			return nil, fmt.Errorf("QEMU exited before SSH became ready: %v\n%s", vm.waitErr, vm.logs())
+			return fmt.Errorf("QEMU exited before SSH became ready: %v\n%s", vm.waitErr, vm.logs())
 		case <-ctx.Done():
-			return nil, fmt.Errorf("wait for SSH over vsock: %w (last error: %v)\n%s", ctx.Err(), lastErr, vm.logs())
+			return fmt.Errorf("wait for SSH over vsock: %w (last error: %v)\n%s", ctx.Err(), lastErr, vm.logs())
 		case <-ticker.C:
 		}
 	}
 }
 
-func (vm *qemuVM) sshClient(signer ssh.Signer) (*ssh.Client, error) {
+func (vm *qemuVM) sshClient() (*ssh.Client, error) {
 	conn, err := dialVSock(vm.guestCID, sshPort)
 	if err != nil {
 		return nil, err
@@ -198,7 +207,7 @@ func (vm *qemuVM) sshClient(signer ssh.Signer) (*ssh.Client, error) {
 
 	config := &ssh.ClientConfig{
 		User:            "root",
-		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(vm.signer)},
 		HostKeyCallback: vm.verifyHostKey,
 	}
 	clientConn, channels, requests, err := ssh.NewClientConn(conn, fmt.Sprintf("vsock:%d", vm.guestCID), config)
@@ -214,16 +223,15 @@ func (vm *qemuVM) sshClient(signer ssh.Signer) (*ssh.Client, error) {
 	return ssh.NewClient(clientConn, channels, requests), nil
 }
 
-func (vm *qemuVM) runSSHCommand(
+func (vm *qemuVM) runCommand(
 	ctx context.Context,
-	signer ssh.Signer,
 	command string,
 ) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("run SSH command: %w", err)
 	}
 
-	client, err := vm.sshClient(signer)
+	client, err := vm.sshClient()
 	if err != nil {
 		return nil, err
 	}

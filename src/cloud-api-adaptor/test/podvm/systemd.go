@@ -11,8 +11,6 @@ import (
 	"fmt"
 	"os"
 	"time"
-
-	"golang.org/x/crypto/ssh"
 )
 
 func retryUntil(ctx context.Context, description string, operation func(context.Context) error) error {
@@ -37,10 +35,10 @@ func retryUntil(ctx context.Context, description string, operation func(context.
 	}
 }
 
-func waitForSystemdService(ctx context.Context, vm *qemuVM, signer ssh.Signer, unit string) error {
+func waitForSystemdService(ctx context.Context, vm guest, unit string) error {
 	err := retryUntil(ctx, unit, func(ctx context.Context) error {
 		command := fmt.Sprintf("systemctl is-active --quiet %s && systemctl show %s --property=InvocationID --value", unit, unit)
-		firstInvocation, err := vm.runSSHCommand(ctx, signer, command)
+		firstInvocation, err := vm.runCommand(ctx, command)
 		if err != nil {
 			return err
 		}
@@ -53,7 +51,7 @@ func waitForSystemdService(ctx context.Context, vm *qemuVM, signer ssh.Signer, u
 		case <-timer.C:
 		}
 
-		lastInvocation, err := vm.runSSHCommand(ctx, signer, command)
+		lastInvocation, err := vm.runCommand(ctx, command)
 		if err != nil {
 			return err
 		}
@@ -93,7 +91,7 @@ func waitForSystemdService(ctx context.Context, vm *qemuVM, signer ssh.Signer, u
 	message := fmt.Sprintf("%v", err)
 	for _, diagnostic := range diagnostics {
 		diagnosticCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		output, diagnosticErr := vm.runSSHCommand(diagnosticCtx, signer, diagnostic.command)
+		output, diagnosticErr := vm.runCommand(diagnosticCtx, diagnostic.command)
 		cancel()
 		message += fmt.Sprintf("\n\n==> %s <==\n%s", diagnostic.name, output)
 		if diagnosticErr != nil && len(output) == 0 {
