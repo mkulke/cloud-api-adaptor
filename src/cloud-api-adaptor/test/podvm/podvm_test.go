@@ -33,7 +33,7 @@ const (
 )
 
 type backend interface {
-	startGuest(*testing.T, cloudinit.CloudConfigGenerator, ssh.Signer) guest
+	startGuest(*testing.T, cloudinit.CloudConfigGenerator, *sshTransport) guest
 	testSpecifics(*testing.T, guest)
 }
 
@@ -48,6 +48,7 @@ func testDebugPodVM(t *testing.T, backend backend) {
 	require.NoError(t, err)
 	signer, err := ssh.NewSignerFromKey(key)
 	require.NoError(t, err)
+	transport := &sshTransport{signer: signer}
 
 	t.Log("Starting PodVM")
 	vm := backend.startGuest(t, &cloudinit.CloudConfig{
@@ -61,7 +62,7 @@ func testDebugPodVM(t *testing.T, backend backend) {
 				Content: string(ssh.MarshalAuthorizedKey(signer.PublicKey())),
 			},
 		},
-	}, signer)
+	}, transport)
 	t.Cleanup(func() {
 		require.NoError(t, vm.close(), "clean up PodVM")
 	})

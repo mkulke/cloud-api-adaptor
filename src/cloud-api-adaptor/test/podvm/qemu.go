@@ -6,7 +6,6 @@
 package podvm
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,7 +22,6 @@ import (
 	"github.com/confidential-containers/cloud-api-adaptor/src/cloud-api-adaptor/pkg/forwarder"
 	"github.com/confidential-containers/cloud-api-adaptor/src/cloud-providers/util/cloudinit"
 	"github.com/mdlayher/vsock"
-	"golang.org/x/crypto/ssh"
 )
 
 const (
@@ -32,16 +30,18 @@ const (
 )
 
 type qemuConfig struct {
-	image      string
-	qemuBinary string
-	ovmfCode   string
-	ovmfVars   string
-	guestCID   uint32
-	signer     ssh.Signer
-	userData   cloudinit.CloudConfigGenerator
+	image        string
+	qemuBinary   string
+	ovmfCode     string
+	ovmfVars     string
+	guestCID     uint32
+	sshTransport *sshTransport
+	userData     cloudinit.CloudConfigGenerator
 }
 
 type qemuVM struct {
+	*sshTransport
+
 	cmd           *exec.Cmd
 	done          chan struct{}
 	waitErr       error
@@ -49,8 +49,6 @@ type qemuVM struct {
 	qemuLog       string
 	serialLog     string
 	workDir       string
-	hostKey       ssh.PublicKey
-	signer        ssh.Signer
 	forwarderAddr string
 }
 
@@ -137,15 +135,21 @@ func startQEMU(config qemuConfig) (_ *qemuVM, err error) {
 	}
 
 	vm := &qemuVM{
+		sshTransport:  config.sshTransport,
 		cmd:           cmd,
 		done:          make(chan struct{}),
 		guestCID:      config.guestCID,
 		qemuLog:       qemuLog,
 		serialLog:     serialLog,
 		workDir:       workDir,
-		signer:        config.signer,
 		forwarderAddr: forwarderAddr,
 	}
+	vm.dial = func() (net.Conn, error) {
+		return dialVSock(vm.guestCID, sshPort)
+	}
+	vm.address = fmt.Sprintf("vsock:%d", vm.guestCID)
+	// The dedicated AF_VSOCK CID identifies the VM for the first connection.
+	vm.trustFirstHostKey = true
 	go func() {
 		vm.waitErr = cmd.Wait()
 		close(vm.done)
@@ -191,70 +195,6 @@ func (vm *qemuVM) waitReady(ctx context.Context) error {
 		case <-ticker.C:
 		}
 	}
-}
-
-func (vm *qemuVM) sshClient() (*ssh.Client, error) {
-	conn, err := dialVSock(vm.guestCID, sshPort)
-	if err != nil {
-		return nil, err
-	}
-
-	deadline := time.Now().Add(5 * time.Second)
-	if err := conn.SetDeadline(deadline); err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("set vsock deadline: %w", err)
-	}
-
-	config := &ssh.ClientConfig{
-		User:            "root",
-		Auth:            []ssh.AuthMethod{ssh.PublicKeys(vm.signer)},
-		HostKeyCallback: vm.verifyHostKey,
-	}
-	clientConn, channels, requests, err := ssh.NewClientConn(conn, fmt.Sprintf("vsock:%d", vm.guestCID), config)
-	if err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("SSH handshake: %w", err)
-	}
-	if err := conn.SetDeadline(time.Time{}); err != nil {
-		clientConn.Close()
-		return nil, fmt.Errorf("clear vsock deadline: %w", err)
-	}
-
-	return ssh.NewClient(clientConn, channels, requests), nil
-}
-
-func (vm *qemuVM) runCommand(
-	ctx context.Context,
-	command string,
-) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("run SSH command: %w", err)
-	}
-
-	client, err := vm.sshClient()
-	if err != nil {
-		return nil, err
-	}
-	defer client.Close()
-
-	return runSSHCommandWithClient(ctx, client, command)
-}
-
-func (vm *qemuVM) verifyHostKey(_ string, _ net.Addr, key ssh.PublicKey) error {
-	if vm.hostKey == nil {
-		// The dedicated AF_VSOCK CID identifies the VM for the first connection.
-		// Pin its ephemeral key so retries cannot silently switch SSH endpoints.
-		vm.hostKey = key
-		return nil
-	}
-	if !bytes.Equal(vm.hostKey.Marshal(), key.Marshal()) {
-		return fmt.Errorf(
-			"SSH host key changed: expected %s, got %s",
-			ssh.FingerprintSHA256(vm.hostKey),
-			ssh.FingerprintSHA256(key),
-		)
-	}
-	return nil
 }
 
 func (vm *qemuVM) logs() string {

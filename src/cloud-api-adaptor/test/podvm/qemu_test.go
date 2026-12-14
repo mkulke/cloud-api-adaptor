@@ -15,7 +15,6 @@ import (
 
 	"github.com/confidential-containers/cloud-api-adaptor/src/cloud-providers/util/cloudinit"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/crypto/ssh"
 )
 
 func TestDebugPodVM(t *testing.T) {
@@ -26,7 +25,7 @@ func TestDebugPodVM(t *testing.T) {
 
 type qemuBackend struct{}
 
-func (qemuBackend) startGuest(t *testing.T, userData cloudinit.CloudConfigGenerator, signer ssh.Signer) guest {
+func (qemuBackend) startGuest(t *testing.T, userData cloudinit.CloudConfigGenerator, transport *sshTransport) guest {
 	t.Helper()
 
 	image := os.Getenv("TEST_PODVM_IMAGE")
@@ -54,13 +53,13 @@ func (qemuBackend) startGuest(t *testing.T, userData cloudinit.CloudConfigGenera
 	require.NoError(t, err)
 
 	vm, err := startQEMU(qemuConfig{
-		image:      image,
-		qemuBinary: qemuBinary,
-		ovmfCode:   ovmfCode,
-		ovmfVars:   ovmfVars,
-		guestCID:   cid,
-		signer:     signer,
-		userData:   userData,
+		image:        image,
+		qemuBinary:   qemuBinary,
+		ovmfCode:     ovmfCode,
+		ovmfVars:     ovmfVars,
+		guestCID:     cid,
+		sshTransport: transport,
+		userData:     userData,
 	})
 	require.NoError(t, err)
 	return vm
