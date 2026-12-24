@@ -51,16 +51,18 @@ jobs:
       artifact-metadata: write # Required by podvm_mkosi.yaml to write attestation metadata
 
   podvm-azure-images:
+    needs: podvm-images
     uses: $/.github/workflows/podvm_azure_image_publish.yaml
     with:
       git_ref: ${{ github.ref }}
       image_version: ${{ github.event.release.tag_name }}
     permissions:
-      contents: read           # Required for checkout
-      packages: write          # Required for pushing to GitHub Container Registry
-      id-token: write          # Required for attestation signing
-      attestations: write      # Required for persisting attestations
-      artifact-metadata: write # Required by podvm_mkosi.yaml to write attestation metadata
+      contents: read  # Required for checkout
+      id-token: write # Required for Azure OIDC auth
+    secrets:
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
 
   podvm-byom-binaries:
     needs: podvm-images  # Depends on podvm-binaries-ubuntu-{arch} images

@@ -11,7 +11,7 @@ on:
         required: true
         type: string
       image_version:
-        description: Azure image gallery version (e.g. 1.2.3)
+        description: the exact OCI image version tag, usually a version tag (e.g. v1.2.3)
         required: true
         type: string
   workflow_call:
@@ -21,9 +21,16 @@ on:
         required: true
         type: string
       image_version:
-        description: Azure image gallery version (e.g. 1.2.3)
+        description: the exact OCI image version tag, usually a version tag (e.g. v1.2.3)
         required: true
         type: string
+    secrets:
+      AZURE_CLIENT_ID:
+        required: true
+      AZURE_SUBSCRIPTION_ID:
+        required: true
+      AZURE_TENANT_ID:
+        required: true
 
 permissions: {}
 
@@ -36,41 +43,11 @@ defaults:
     working-directory: src/cloud-api-adaptor
 
 jobs:
-  build-release:
-    uses: $/.github/workflows/podvm_mkosi.yaml
-    permissions:
-      contents: read # Required if we want to run on a fork?
-      packages: write # Required to publish the oras package to ghcr
-      id-token: write # Required to publish the attestation provenance to ghcr
-      attestations: write # Required to publish the attestation provenance to ghcr
-      artifact-metadata: write # Required write attestation metadata
-    with:
-      image_tag: v${{ inputs.image_version }}
-      git_ref: ${{ inputs.git_ref }}
-      arch: amd64
-      debug: false
-
-  build-debug:
-    uses: $/.github/workflows/podvm_mkosi.yaml
-    permissions:
-      contents: read # Required if we want to run on a fork?
-      packages: write # Required to publish the oras package to ghcr
-      id-token: write # Required to publish the attestation provenance to ghcr
-      attestations: write # Required to publish the attestation provenance to ghcr
-      artifact-metadata: write # Required write attestation metadata
-    with:
-      image_tag: v${{ inputs.image_version }}
-      git_ref: ${{ inputs.git_ref }}
-      arch: amd64
-      debug: true
-
   publish:
     name: Publish images to azure image gallery
     permissions:
+      contents: read # Required to checkout the repo
       id-token: write # Required to login into azure
-    needs:
-    - build-release
-    - build-debug
     runs-on: ubuntu-26.04
     steps:
     - name: Checkout Code
@@ -120,7 +97,7 @@ jobs:
 
     - name: Publish release image
       env:
-        PODVM_OCI_IMAGE: "${{ needs.build-release.outputs.qcow2_oras_image }}"
+        PODVM_OCI_IMAGE: "ghcr.io/${{ github.repository_owner }}/podvm-amd64:${{ inputs.image_version }}"
         IMAGE_VERSION: "${{ steps.normalize-image-version.outputs.image-version }}"
         RESOURCE_GROUP: "${{ vars.AZURE_RELEASE_RESOURCE_GROUP }}"
         IMAGE_GALLERY: "${{ vars.AZURE_RELEASE_PODVM_GALLERY_NAME }}"
@@ -137,7 +114,7 @@ jobs:
 
     - name: Publish debug image
       env:
-        PODVM_OCI_IMAGE: "${{ needs.build-debug.outputs.qcow2_oras_image }}"
+        PODVM_OCI_IMAGE: "ghcr.io/${{ github.repository_owner }}/podvm-amd64-debug:${{ inputs.image_version }}"
         IMAGE_VERSION: "${{ steps.normalize-image-version.outputs.image-version }}"
         RESOURCE_GROUP: "${{ vars.AZURE_RELEASE_RESOURCE_GROUP }}"
         IMAGE_GALLERY: "${{ vars.AZURE_RELEASE_PODVM_GALLERY_NAME }}"
@@ -149,5 +126,7 @@ jobs:
       working-directory: src/cloud-api-adaptor/azure
       run: |
         make check-tools
+        # remove existing release artifacts
+        make clean
         make publish-image
         echo "${COMMUNITY_GALLERY}/Images/${IMAGE_DEFINITION}/Versions/${IMAGE_VERSION}"

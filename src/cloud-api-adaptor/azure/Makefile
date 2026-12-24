@@ -1,7 +1,7 @@
 # (C) Copyright Confidential Containers Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-VHD_NAME = podvm-$(subst .,_,$(IMAGE_VERSION)).vhd
+VHD_NAME = $(IMAGE_DEFINITION)-$(subst .,_,$(IMAGE_VERSION)).vhd
 
 .PHONY: check-tools publish-image remove-image clean
 
