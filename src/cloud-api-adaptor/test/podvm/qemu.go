@@ -24,10 +24,7 @@ import (
 	"github.com/mdlayher/vsock"
 )
 
-const (
-	defaultGuestCID = 3
-	sshPort         = 22
-)
+const defaultGuestCID = 3
 
 type qemuConfig struct {
 	image        string

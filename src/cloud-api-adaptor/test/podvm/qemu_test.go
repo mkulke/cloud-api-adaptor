@@ -91,6 +91,11 @@ func (qemuBackend) testSpecifics(t *testing.T, vm guest) {
 	})
 }
 
+func (qemuBackend) checkEvidence(t *testing.T, evidence []byte) {
+	t.Helper()
+	require.JSONEq(t, `{"svn":"1","report_data":"cG9kdm0tdGVzdA=="}`, string(evidence))
+}
+
 func requireDevice(t *testing.T, path string) {
 	t.Helper()
 

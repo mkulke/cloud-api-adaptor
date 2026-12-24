@@ -16,6 +16,8 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+const sshPort = 22
+
 type sshTransport struct {
 	dial              func() (net.Conn, error)
 	address           string

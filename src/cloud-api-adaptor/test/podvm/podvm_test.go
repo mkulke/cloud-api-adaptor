@@ -35,6 +35,7 @@ const (
 type backend interface {
 	startGuest(*testing.T, cloudinit.CloudConfigGenerator, *sshTransport) guest
 	testSpecifics(*testing.T, guest)
+	checkEvidence(*testing.T, []byte)
 }
 
 func testDebugPodVM(t *testing.T, backend backend) {
@@ -207,7 +208,7 @@ func testDebugPodVM(t *testing.T, backend backend) {
 					"wget -qO /tmp/evidence 'http://127.0.0.1:8006/aa/evidence?runtime_data=podvm-test'",
 					"/tmp/evidence",
 				)
-				require.JSONEq(t, `{"svn":"1","report_data":"cG9kdm0tdGVzdA=="}`, string(evidence))
+				backend.checkEvidence(t, evidence)
 			})
 		})
 	})

@@ -45,7 +45,19 @@ type azureProvider struct {
 }
 
 func NewProvider(config *Config) (provider.Provider, error) {
+	cred, err := NewAzureClient(*config)
+	if err != nil {
+		logger.Printf("creating azure client: %v", err)
+		return nil, err
+	}
+	return NewProviderWithCredential(config, cred)
+}
 
+// NewProviderWithCredential uses the supplied credential for all Azure API calls.
+func NewProviderWithCredential(config *Config, cred azcore.TokenCredential) (provider.Provider, error) {
+	if cred == nil {
+		return nil, fmt.Errorf("Azure credential is required")
+	}
 	logger.Printf("azure config %+v", config.Redact())
 
 	// Clean the config.SSHKeyPath to avoid bad paths
@@ -53,18 +65,12 @@ func NewProvider(config *Config) (provider.Provider, error) {
 		config.SSHKeyPath = filepath.Clean(config.SSHKeyPath)
 	}
 
-	azureClient, err := NewAzureClient(*config)
-	if err != nil {
-		logger.Printf("creating azure client: %v", err)
-		return nil, err
-	}
-
 	provider := &azureProvider{
-		azureClient:   azureClient,
+		azureClient:   cred,
 		serviceConfig: config,
 	}
 
-	if err = provider.updateInstanceSizeSpecList(); err != nil {
+	if err := provider.updateInstanceSizeSpecList(); err != nil {
 		return nil, err
 	}
 

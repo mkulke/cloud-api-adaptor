@@ -119,6 +119,10 @@ ifndef TEST_PODVM_IMAGE
 endif
 	TEST_PODVM_IMAGE=$(abspath $(TEST_PODVM_IMAGE)) go test -v -timeout $(TEST_PODVM_TIMEOUT) -count=$(TEST_PODVM_COUNT) -run $(RUN_TESTS) ./test/podvm
 
+.PHONY: test-podvm-azure
+test-podvm-azure: ## Run debug PodVM tests on a temporary Azure CVM.
+	TEST_PODVM_AZURE=true go test -v -tags=azure -timeout 5m -count=1 -run '^TestAzureDebugPodVM$$' ./test/podvm
+
 .PHONY: provision-cluster
 provision-cluster: ## Provision the cluster without running tests or installing CAA.
 ifndef TEST_PROVISION_FILE

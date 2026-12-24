@@ -4,13 +4,25 @@
 package azure
 
 import (
+	"errors"
 	"math"
 	"testing"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/fake"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
 	armcompute "github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/compute/armcompute/v4"
 	provider "github.com/confidential-containers/cloud-api-adaptor/src/cloud-providers"
 )
+
+func TestNewProviderWithCredential(t *testing.T) {
+	cred := &fake.TokenCredential{}
+	want := errors.New("injected credential unavailable")
+	cred.SetError(want)
+	_, err := NewProviderWithCredential(&Config{SubscriptionID: "sub", Region: "eastus"}, cred)
+	if !errors.Is(err, want) {
+		t.Fatalf("expected VM size lookup to use injected credential, got %v", err)
+	}
+}
 
 func buildDataDisks(volumes []provider.CloudVolume) ([]*armcompute.DataDisk, error) {
 	var dataDisks []*armcompute.DataDisk
